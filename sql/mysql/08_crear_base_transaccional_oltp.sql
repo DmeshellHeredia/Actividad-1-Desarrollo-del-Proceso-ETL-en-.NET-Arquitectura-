@@ -1,21 +1,6 @@
--- Script 08: Base de Datos TRANSACCIONAL (OLTP)  —  ventas_oltp
--- Esta es la base de datos de ORIGEN del sistema: el modelo OLTP
--- (Online Transaction Processing) donde el negocio registra su operación
--- diaria (clientes, productos, órdenes). Está NORMALIZADA en 3FN, con
--- tablas de catálogo (lookup) y claves foráneas que garantizan la
--- integridad referencial.
---
--- FLUJO DE DATOS COMPLETO:
---
---   ventas_oltp (OLTP, 3FN)  →  ventas_staging  →  ventas_analitico (estrella)
---   [transaccional / origen]    [aterrizaje]       [analítico / DW]
---
--- ORDEN DE EJECUCIÓN:
---   Aunque conceptualmente es el ORIGEN del flujo, este script se ejecuta
---   DESPUÉS de 01_crear_schema.sql, porque la sección de permisos del final
---   necesita que el usuario 'etl_usuario' ya exista.
---
--- Ejecutar como root en MySQL Workbench (localhost:3306).
+-- Script 08: base de datos transaccional (OLTP) ventas_oltp.
+-- Modelo normalizado en 3FN que actúa como fuente relacional del ETL.
+-- Ejecutar como root, después de 01_crear_schema.sql (usa etl_usuario).
 
 CREATE DATABASE IF NOT EXISTS ventas_oltp
     CHARACTER SET utf8mb4
@@ -23,13 +8,8 @@ CREATE DATABASE IF NOT EXISTS ventas_oltp
 
 USE ventas_oltp;
 
--- -----------------------------------------------------------------------------
--- TABLAS DE CATÁLOGO (lookup)  —  eliminan la redundancia de los CSV planos.
--- En los CSV, "Category", "City", "Country" y "Status" eran texto repetido;
--- aquí se convierten en entidades propias referenciadas por FK.
--- -----------------------------------------------------------------------------
+-- Catálogos (lookup): convierten en entidades el texto repetido de los CSV.
 
--- Países
 CREATE TABLE IF NOT EXISTS paises (
     pais_id   INT          NOT NULL AUTO_INCREMENT,
     nombre    VARCHAR(100) NOT NULL,
@@ -37,7 +17,6 @@ CREATE TABLE IF NOT EXISTS paises (
     UNIQUE KEY uq_pais_nombre (nombre)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Ciudades (cada ciudad pertenece a un país)
 CREATE TABLE IF NOT EXISTS ciudades (
     ciudad_id INT          NOT NULL AUTO_INCREMENT,
     nombre    VARCHAR(100) NOT NULL,
@@ -50,7 +29,6 @@ CREATE TABLE IF NOT EXISTS ciudades (
         ON UPDATE CASCADE ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Categorías de producto
 CREATE TABLE IF NOT EXISTS categorias (
     categoria_id INT          NOT NULL AUTO_INCREMENT,
     nombre       VARCHAR(100) NOT NULL,
@@ -58,7 +36,6 @@ CREATE TABLE IF NOT EXISTS categorias (
     UNIQUE KEY uq_categoria_nombre (nombre)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Estados posibles de una orden (Shipped, Delivered, Pending, Cancelled...)
 CREATE TABLE IF NOT EXISTS estados_orden (
     estado_id INT         NOT NULL AUTO_INCREMENT,
     nombre    VARCHAR(50) NOT NULL,
@@ -66,23 +43,18 @@ CREATE TABLE IF NOT EXISTS estados_orden (
     UNIQUE KEY uq_estado_nombre (nombre)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Fuentes de datos: identifica DE DÓNDE proviene cada registro
--- (CSV de la sucursal principal, API REST, base externa, etc.).
--- Modela explícitamente la entidad "fuentes de datos" del enunciado.
+-- Identifica de dónde proviene cada registro (CSV, API REST, BD externa).
 CREATE TABLE IF NOT EXISTS fuentes_datos (
     fuente_id   INT          NOT NULL AUTO_INCREMENT,
     nombre      VARCHAR(100) NOT NULL,
-    tipo        VARCHAR(50)  NOT NULL,            -- CSV | API_REST | BD_EXTERNA | MANUAL
+    tipo        VARCHAR(50)  NOT NULL,
     descripcion VARCHAR(255),
     PRIMARY KEY (fuente_id),
     UNIQUE KEY uq_fuente_nombre (nombre)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- -----------------------------------------------------------------------------
--- ENTIDADES PRINCIPALES (transaccionales)
--- -----------------------------------------------------------------------------
+-- Entidades transaccionales
 
--- Clientes (la ciudad se referencia por FK, no se repite el texto)
 CREATE TABLE IF NOT EXISTS clientes (
     cliente_id   INT          NOT NULL AUTO_INCREMENT,
     nombre       VARCHAR(100) NOT NULL,
@@ -93,8 +65,7 @@ CREATE TABLE IF NOT EXISTS clientes (
     fuente_id    INT,
     fecha_registro DATETIME   NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (cliente_id),
-    -- correo indexado pero NO único: los datos de origen traen unos pocos
-    -- correos repetidos y no se quiere descartar clientes por eso.
+    -- correo indexado pero no único: el origen trae algunos repetidos.
     INDEX idx_cliente_correo (correo),
     INDEX idx_cliente_ciudad (ciudad_id),
     INDEX idx_cliente_fuente (fuente_id),
@@ -106,7 +77,6 @@ CREATE TABLE IF NOT EXISTS clientes (
         ON UPDATE CASCADE ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Productos (la categoría se referencia por FK)
 CREATE TABLE IF NOT EXISTS productos (
     producto_id     INT            NOT NULL AUTO_INCREMENT,
     nombre_producto VARCHAR(200)   NOT NULL,
@@ -127,7 +97,6 @@ CREATE TABLE IF NOT EXISTS productos (
         ON UPDATE CASCADE ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Órdenes (cabecera): quién compró, cuándo y en qué estado está
 CREATE TABLE IF NOT EXISTS ordenes (
     orden_id    INT      NOT NULL AUTO_INCREMENT,
     cliente_id  INT      NOT NULL,
@@ -149,9 +118,7 @@ CREATE TABLE IF NOT EXISTS ordenes (
         ON UPDATE CASCADE ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Detalle de órdenes (líneas): cada producto dentro de una orden.
--- precio_unit es el precio AL MOMENTO DE LA VENTA (snapshot transaccional).
--- total es columna generada para garantizar total = cantidad * precio_unit.
+-- total es columna generada: garantiza total = cantidad * precio_unit.
 CREATE TABLE IF NOT EXISTS detalle_ordenes (
     detalle_id  INT            NOT NULL AUTO_INCREMENT,
     orden_id    INT            NOT NULL,
@@ -160,8 +127,6 @@ CREATE TABLE IF NOT EXISTS detalle_ordenes (
     precio_unit DECIMAL(12,2)  NOT NULL,
     total       DECIMAL(14,2)  GENERATED ALWAYS AS (cantidad * precio_unit) STORED,
     PRIMARY KEY (detalle_id),
-    -- Una orden puede tener más de una línea del mismo producto, igual que
-    -- en los datos de origen; por eso (orden_id, producto_id) no es único.
     INDEX idx_detalle_orden    (orden_id),
     INDEX idx_detalle_producto (producto_id),
     CONSTRAINT chk_detalle_cantidad CHECK (cantidad > 0),
@@ -174,21 +139,9 @@ CREATE TABLE IF NOT EXISTS detalle_ordenes (
         ON UPDATE CASCADE ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- =============================================================================
--- NOTA: Este script crea SOLO la estructura (sin datos de ejemplo).
--- Los datos reales se cargan desde los CSV con el sembrador:
---   appsettings.json → "SembrarOltpDesdeCsv": true  (ver SembradorOltp).
--- El sembrador hace TRUNCATE y carga clientes, productos, órdenes y detalle
--- normalizando los catálogos (paises, ciudades, categorias, estados_orden).
--- =============================================================================
-
--- =============================================================================
--- PERMISOS — Requiere que 'etl_usuario' ya exista (creado en 01_crear_schema.sql).
--- En operación normal el ETL solo LEE el OLTP, pero el sembrado inicial
--- (SembradorOltp, que carga los CSV reales aquí) necesita escribir y
--- TRUNCATE. DROP es requerido por MySQL 8 para TRUNCATE TABLE.
--- =============================================================================
+-- El script crea solo la estructura. Los datos se cargan desde los CSV con el
+-- sembrador (appsettings.json → "SembrarOltpDesdeCsv": true).
 GRANT SELECT, INSERT, UPDATE, DELETE, DROP ON ventas_oltp.* TO 'etl_usuario'@'localhost';
 FLUSH PRIVILEGES;
 
-SELECT 'Estructura de la base transaccional OLTP (ventas_oltp) creada. Cargar datos con el sembrador.' AS Mensaje;
+SELECT 'Base transaccional OLTP (ventas_oltp) creada.' AS Mensaje;

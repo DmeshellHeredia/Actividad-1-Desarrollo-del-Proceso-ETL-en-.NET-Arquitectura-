@@ -1,11 +1,12 @@
-# Actividad 1 — Proceso de Extracción (E de ETL) en .NET 8
+# Proceso ETL en .NET 8 — Worker Service
 
-Worker Service en **.NET 8** que implementa el **proceso de extracción** de un sistema de
-análisis de ventas. Extrae datos desde tres tipos de fuente, los deposita en tablas de
-**staging** y registra la ejecución con `ILogger`.
+Worker Service en **.NET 8** que implementa un proceso **ETL** para un sistema de análisis
+de ventas. Esta entrega (Actividad 1) se centra en el **proceso de extracción (E)**: la
+lectura de datos desde tres tipos de fuente y su carga en tablas de **staging**, con
+registro de eventos mediante `ILogger`. El mismo worker implementa además las fases de
+transformación y carga del pipeline.
 
-> Este repositorio contiene **solo el código** del proceso de extracción y las fuentes de
-> datos. Los diagramas de arquitectura y la documentación técnica se entregan por separado.
+> Los diagramas de arquitectura y la documentación técnica se entregan por separado.
 
 ---
 
@@ -37,7 +38,7 @@ errores con `ILogger` y mide tiempos con `Stopwatch`.
 
 ```
 src/
-  EtlServicio/           Worker Service .NET 8 (extracción + pipeline)
+  EtlServicio/          Worker Service .NET 8 (ETL: extracción + transformación + carga)
     Servicios/LectorCsv.cs           Extracción CSV (CsvHelper)
     Oltp/LectorOltp.cs               Extracción BD relacional (ADO.NET)
     Api/ServicioApiVentas.cs         Extracción API REST (HttpClient)
@@ -45,10 +46,10 @@ src/
     Servicios/CargadorStaging.cs     Carga a tablas staging
     TrabajadorEtl.cs                 Orquestación (BackgroundService, ILogger)
     Configuracion/                   Configuración centralizada (JSON)
-  ApiVentas/             API REST local que actúa como fuente adicional
-datos/crudos/            Archivos CSV de origen
-sql/mysql/               Scripts para crear las bases de datos y tablas
-tests/                   Pruebas unitarias e integración del ETL
+  ApiVentas/            API REST local que actúa como fuente adicional
+datos/crudos/           Archivos CSV de origen
+sql/mysql/              Scripts para crear las bases de datos y tablas
+tests/                  Pruebas unitarias e integración del ETL
 ```
 
 ---
@@ -59,13 +60,12 @@ tests/                   Pruebas unitarias e integración del ETL
 
 1. **Crear las bases de datos** (como `root` en MySQL), en orden:
    ```
-   sql/mysql/01_crear_schema.sql
-   sql/mysql/02_crear_tablas_staging.sql
-   sql/mysql/08_crear_base_transaccional_oltp.sql   # fuente BD relacional
-   sql/mysql/06_base_externa.sql                    # fuente BD externa
+   01_crear_schema.sql                   esquemas y usuario ETL
+   02_crear_tablas_staging.sql           tablas de aterrizaje (destino de la extracción)
+   03_crear_tablas_analiticas.sql        esquema analítico (destino de la carga)
+   06_base_externa.sql                   fuente: BD externa
+   08_crear_base_transaccional_oltp.sql  fuente: BD relacional (OLTP)
    ```
-   > Los scripts `03`–`05`, `07` y `09`–`12` crean el esquema analítico y objetos usados por
-   > las fases posteriores (transformación/carga); no son necesarios para la extracción.
 
 2. **Configurar credenciales:** copiar `src/EtlServicio/appsettings.example.json` →
    `src/EtlServicio/appsettings.json` y completar las cadenas de conexión.
@@ -75,7 +75,7 @@ tests/                   Pruebas unitarias e integración del ETL
    dotnet run --project src/ApiVentas   # queda en http://localhost:5100
    ```
 
-4. **Ejecutar el Worker de extracción:**
+4. **Ejecutar el Worker:**
    ```bash
    dotnet run --project src/EtlServicio
    ```
@@ -89,5 +89,5 @@ tests/                   Pruebas unitarias e integración del ETL
 
 ## Notas
 
-- Motor de datos: **MySQL** con **ADO.NET** (aprobado para el proyecto; no se usa EF Core).
+- Motor de datos: **MySQL** con **ADO.NET** (no se usa EF Core).
 - Las credenciales nunca se versionan: `.gitignore` excluye `appsettings.json`.
